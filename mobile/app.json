@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "Selective Remote",
+    "slug": "selective-remote-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.selectiveremote.mobile"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#1a1a1a"
+      },
+      "package": "com.selectiveremote.mobile"
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "scheme": "selective-remote",
+    "platforms": [
+      "ios",
+      "android",
+      "web"
+    ]
+  }
+}

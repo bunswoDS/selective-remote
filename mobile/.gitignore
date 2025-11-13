@@ -1,0 +1,26 @@
+# Expo
+.expo/
+dist/
+web-build/
+
+# dependencies
+node_modules/
+npm-debug.log*
+yarn-error.log*
+
+# Environment
+.env
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+*.swp
+
+# TypeScript
+*.tsbuildinfo
+
+# Expo
+.expo-shared/
