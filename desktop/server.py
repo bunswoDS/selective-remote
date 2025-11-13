@@ -210,12 +210,25 @@ async def list_windows(authorization: Optional[str] = Header(None)):
     if not verify_jwt(token):
         raise HTTPException(status_code=401, detail="Invalid token")
     
-    windows = gw.getAllWindows()
+    # Get primary monitor dimensions
+    with mss.mss() as sct:
+        primary_monitor = sct.monitors[1]  # Primary monitor
+        desktop_width = primary_monitor["width"]
+        desktop_height = primary_monitor["height"]
+    
+    # Add "Full Desktop" as first option
     visible_windows = [
+        {"title": "🖥️ Full Desktop", "width": desktop_width, "height": desktop_height}
+    ]
+    
+    # Add individual windows
+    windows = gw.getAllWindows()
+    visible_windows.extend([
         {"title": w.title, "width": w.width, "height": w.height}
         for w in windows
         if w.visible and w.title.strip()
-    ]
+    ])
+    
     return {"windows": visible_windows}
 
 
@@ -242,43 +255,94 @@ async def websocket_endpoint(
         "fps": FPS
     })
     
-    # Find window
-    window = get_window_by_title(title)
-    if not window:
-        await websocket.send_json({
-            "type": "error",
-            "message": f"Window with title containing '{title}' not found"
-        })
-        await websocket.close()
-        return
-    
-    logger.info(f"Streaming window: {window.title} (position: {window.left}, {window.top}, size: {window.width}x{window.height})")
-    
-    # Optionally try to bring window to front (best effort - streaming works without it)
-    try:
-        # Restore if minimized
-        if hasattr(window, 'isMinimized') and window.isMinimized:
-            window.restore()
-            await asyncio.sleep(0.1)
+    # Check if streaming full desktop
+    if "Full Desktop" in title:
+        logger.info(f"Streaming full desktop")
+        # Create a mock window object for desktop streaming
+        class DesktopWindow:
+            def __init__(self):
+                with mss.mss() as sct:
+                    monitor = sct.monitors[1]  # Primary monitor
+                    self.left = monitor["left"]
+                    self.top = monitor["top"]
+                    self.width = monitor["width"]
+                    self.height = monitor["height"]
+                    self.title = "Full Desktop"
+                    self._is_desktop = True
         
-        # Try to activate window (optional for streaming, but helps user see it)
+        window = DesktopWindow()
+        logger.info(f"Streaming desktop: {window.width}x{window.height}")
+    else:
+        # Find specific window
+        window = get_window_by_title(title)
+        if not window:
+            await websocket.send_json({
+                "type": "error",
+                "message": f"Window with title containing '{title}' not found"
+            })
+            await websocket.close()
+            return
+        
+        window._is_desktop = False
+        logger.info(f"Streaming window: {window.title} (position: {window.left}, {window.top}, size: {window.width}x{window.height})")
+    
+    # Try to bring window to front (skip for desktop streaming)
+    if not getattr(window, '_is_desktop', False):
         try:
-            window.activate()
-        except Exception:
-            # Fallback: use win32gui if available
-            try:
-                import win32gui
-                import win32con
-                hwnd = window._hWnd
+            import win32gui
+            import win32con
+            import win32api
+            import win32process
+            
+            hwnd = window._hWnd
+            
+            # Restore if minimized
+            if hasattr(window, 'isMinimized') and window.isMinimized:
+                logger.info(f"Window is minimized, restoring...")
                 win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                win32gui.SetForegroundWindow(hwnd)
-            except:
-                pass
-        
-        await asyncio.sleep(0.2)  # Give window time to come to front
-        logger.info(f"Window activation attempted (streaming works regardless)")
-    except Exception as e:
-        logger.info(f"Window activation skipped: {e}. Streaming will work fine.")
+                await asyncio.sleep(0.15)
+            
+            # Show window and bring to top
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOWNORMAL)
+            win32gui.BringWindowToTop(hwnd)
+            win32gui.SetWindowPos(hwnd, win32con.HWND_TOP, 0, 0, 0, 0,
+                                  win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW)
+            
+            # Workaround for Windows focus restrictions: simulate Alt key
+            # This allows SetForegroundWindow to work
+            try:
+                # Press Alt key (this tricks Windows into allowing focus change)
+                win32api.keybd_event(0x12, 0, 0, 0)  # Alt down
+                await asyncio.sleep(0.01)
+                
+                # Try thread attachment method
+                try:
+                    foreground_hwnd = win32gui.GetForegroundWindow()
+                    if foreground_hwnd != hwnd:
+                        foreground_thread = win32process.GetWindowThreadProcessId(foreground_hwnd)[0]
+                        our_thread = win32process.GetWindowThreadProcessId(hwnd)[0]
+                        
+                        if foreground_thread != our_thread:
+                            win32process.AttachThreadInput(foreground_thread, our_thread, True)
+                            win32gui.SetForegroundWindow(hwnd)
+                            win32gui.SetFocus(hwnd)
+                            win32process.AttachThreadInput(foreground_thread, our_thread, False)
+                        else:
+                            win32gui.SetForegroundWindow(hwnd)
+                            win32gui.SetFocus(hwnd)
+                except:
+                    win32gui.SetForegroundWindow(hwnd)
+                
+                # Release Alt key
+                win32api.keybd_event(0x12, 0, 2, 0)  # Alt up
+                
+                await asyncio.sleep(0.1)
+                logger.info(f"Window '{window.title}' activated and brought to front")
+            except Exception as e:
+                logger.warning(f"Focus activation failed: {e}. Window will stream but may be behind others.")
+        except Exception as e:
+            logger.warning(f"Window activation error: {e}. Streaming will still work, but window may be behind others.")
     
     # Create stream manager
     stream_manager = StreamManager(window, FPS)
